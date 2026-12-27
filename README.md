@@ -1,3 +1,5 @@
+<img src="icons/ray-gauge.svg" width="120" alt="Claude Meter icon: a C-shaped gauge made of clay-colored rays, with a needle">
+
 # Claude Meter
 
 A small, unofficial macOS menu bar widget that shows how much of Claude's 5-hour limit you've used. Click it for the session and weekly details.
@@ -6,6 +8,22 @@ A small, unofficial macOS menu bar widget that shows how much of Claude's 5-hour
 - Notifications at those levels and when the 5-hour limit resets
 - Five themes: Standard, Phosphor, Text Dashboard, Classic Mac, Handheld LCD
 - Opens and quits with the Claude app
+
+## Screenshots
+
+Shown with sample numbers. The donuts along the top of each picture are the menu bar item at different usage levels.
+
+**Themes:** Standard, Phosphor, Text Dashboard, Classic Mac and Handheld LCD
+
+![The five themes side by side at 35% session usage](screenshots/themes.png)
+
+**Warning levels:** yellow from 50%, orange from 80% and red from 90%. Classic Mac uses denser stripes instead.
+
+![The five themes at 92% session and 82% weekly usage](screenshots/warnings.png)
+
+**Light mode:** Standard follows the system; the other themes stay dark.
+
+<img src="screenshots/light.png" width="260" alt="The Standard theme in light mode at 55% session usage">
 
 ## Requirements
 

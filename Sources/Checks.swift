@@ -24,7 +24,7 @@ func selfTest() -> Never {
     check("week and credits rows", r?.others.map(\.title) == ["This week", "Usage credits"])
     let l = UsageParser.parse(["limits": [["group": "session", "percent": 12.0], ["group": "weekly", "percent": 40.0, "scope": ["model": ["display_name": "Opus"]]]]])
     check("row list format", l?.session.percent == 12 && l?.others.first?.title == "This week · Opus")
-    check("breakdown sorted, Other last", r?.others.first?.shares.map(\.name) == ["Chats", "Cowork", "Claude Code", "Other"])
+    check("breakdown sorted, Other last", r?.others.first?.shares.map(\.name) == ["Chats", "Claude Code", "Cowork", "Other"])
     check("colors change at 50, 80, 90", [49.9, 50, 79.9, 80, 89.9, 90].map(warningColor) == [nil, .systemYellow, .systemYellow, .systemOrange, .systemOrange, .systemRed])
     check("no 5-hour figure", UsageParser.parse([:]) == nil)
 

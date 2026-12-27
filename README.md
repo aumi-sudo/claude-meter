@@ -25,6 +25,10 @@ Shown with sample numbers. The donuts along the top of each picture are the menu
 
 <img src="screenshots/light.png" width="260" alt="The Standard theme in light mode at 55% session usage">
 
+## Install
+
+Download the DMG from the [latest release](https://github.com/aumi-sudo/claude-meter/releases/latest), drag Claude Meter to Applications, then open it once. The app isn't signed with a paid Apple developer account, so macOS may block the first launch. If it does, go to System Settings → Privacy & Security and choose Open Anyway.
+
 ## Requirements
 
 An Apple silicon Mac with macOS 14 or later, the Claude app (with its Code tab opened at least once), and Apple's command-line tools to build.

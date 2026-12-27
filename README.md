@@ -49,3 +49,7 @@ An Apple silicon Mac with macOS 14 or later, the Claude app (with its Code tab o
 It asks the Claude Code program for the usage figures. Claude Code owns the login, which happens in your browser; this app never sees it. The request it uses (`get_usage`) isn't officially documented, so a Claude update could break it. It refreshes every 2 minutes, or every 5 once the figures stop changing.
 
 A small helper (`Watcher`) starts at login and opens the widget when the Claude app opens.
+
+## License
+
+[MIT](LICENSE). Claude is a trademark of Anthropic, which has no part in this project.

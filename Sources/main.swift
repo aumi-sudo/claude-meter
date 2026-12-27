@@ -1,16 +1,14 @@
 import AppKit
+import Combine
 import SwiftUI
 import UserNotifications
 
-let claudeID = ProcessInfo.processInfo.environment["CLAUDE_METER_HOST"] ?? "com.anthropic.claudefordesktop"
-let env = ProcessInfo.processInfo.environment
-
 func donut(_ percent: Double, color: NSColor?) -> NSImage {
     let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
-        let c = NSPoint(x: 8, y: 8), ink = color ?? .black
+        let ink = color ?? .black
         func arc(_ f: Double, _ ink: NSColor) {
             let p = NSBezierPath()
-            p.appendArc(withCenter: c, radius: 5.75, startAngle: 90, endAngle: 90 - 360 * f, clockwise: true)
+            p.appendArc(withCenter: NSPoint(x: 8, y: 8), radius: 5.75, startAngle: 90, endAngle: 90 - 360 * f, clockwise: true)
             p.lineWidth = 3
             ink.setStroke()
             p.stroke()
@@ -23,99 +21,106 @@ func donut(_ percent: Double, color: NSColor?) -> NSImage {
     return img
 }
 
-final class App: NSObject, NSApplicationDelegate, NSPopoverDelegate, UNUserNotificationCenterDelegate {
+@MainActor final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     let model = Model(), claude = ClaudeCode(), popover = NSPopover()
-    var item: NSStatusItem!
-    var resetTimer: Timer?
-    var busy = false
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    var timer: Timer?
+    var unchanged = 0
+    var themeWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        let open = !NSRunningApplication.runningApplications(withBundleIdentifier: claudeID).isEmpty
-        guard Setup.run(claudeIsOpen: open) else { return NSApp.terminate(nil) }
-        let ws = NSWorkspace.shared.notificationCenter
-        ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { n in
-            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if app?.bundleIdentifier == claudeID { NSApp.terminate(nil) }
-        }
-        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
+        guard Setup.run() else { return NSApp.terminate(nil) }
+        onClaude(NSWorkspace.didTerminateApplicationNotification) { NSApp.terminate(nil) }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refresh), name: NSWorkspace.didWakeNotification, object: nil)
 
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.imagePosition = .imageLeading
-        model.refresh = { [weak self] in self?.refresh() }
-        model.signIn = { [weak self] in self?.signIn() }
-        model.cancel = { [weak self] in self?.claude.cancelSignIn() }
-        model.submit = { [weak self] in self?.claude.submit(code: $0) }
-        model.testAlert = { [weak self] in self?.notify("Test notification", "Usage alerts will look like this.") }
-        model.quit = { NSApp.terminate(nil) }
+        model.act = { [weak self] in self?.perform($0) }
         popover.behavior = .transient
-        let dress: (Theme) -> Void = { [weak self] in self?.popover.appearance = $0 == .standard ? nil : NSAppearance(named: .darkAqua) }
-        model.themeChanged = dress
-        dress(model.theme)
+        themeWatch = model.$theme.sink { [popover] in popover.appearance = $0 == .standard ? nil : NSAppearance(named: .darkAqua) }
         let host = NSHostingController(rootView: PanelView(model: model))
         host.sizingOptions = .preferredContentSize
         popover.contentViewController = host
 
         UNUserNotificationCenter.current().delegate = self
+        #if !TESTING
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        #endif
         draw()
         refresh()
-        let t = Timer(timeInterval: 120, repeats: true) { [weak self] _ in self?.refresh() }
-        t.tolerance = 15
-        RunLoop.main.add(t, forMode: .common)
     }
 
     func applicationWillTerminate(_ n: Notification) { claude.cancelSignIn() }
+
+    func perform(_ action: Action) {
+        switch action {
+        case .refresh: refresh()
+        case .signIn: signIn()
+        case .submit(let code): claude.submit(code: code)
+        case .testAlert: notify("Test notification", "Usage alerts will look like this.")
+        case .cancel:
+            claude.cancelSignIn()
+            model.phase = .signedOut
+            refresh()
+        }
+    }
 
     @objc func toggle() {
         guard let b = item.button else { return }
         if popover.isShown { return popover.performClose(nil) }
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
-        refresh()
+        if model.error != nil || (model.reading?.at.timeIntervalSinceNow ?? -.infinity) < -15 { refresh() }
     }
 
     func draw() {
         guard let b = item.button else { return }
-        let ready = model.phase == .ready
-        let p = model.reading?.session.percent ?? 0
-        let color = ready ? warningColor(p) : nil
-        b.image = donut(ready ? p : 0, color: color)
-        let text = ready ? " \(Int(p.rounded()))%" : " –"
-        b.attributedTitle = NSAttributedString(string: text, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: (ready ? warningTextColor(p) : nil) ?? .controlTextColor])
+        let p = model.phase == .ready ? model.reading?.session.percent : nil
+        b.image = donut(p ?? 0, color: p.flatMap(warningColor))
+        b.attributedTitle = NSAttributedString(string: " " + (p.map(pct) ?? "–"), attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: p.flatMap(warningTextColor) ?? .controlTextColor])
         b.appearsDisabled = model.error != nil
-        b.setAccessibilityLabel(ready ? "Claude session usage \(Int(p.rounded())) percent" : "Claude usage")
+        b.setAccessibilityLabel(p.map { "Claude session usage \(pct($0))" } ?? "Claude usage")
     }
 
-    func refresh() {
-        guard !busy, model.phase != .signingIn else { return }
-        busy = true
+    @objc func refresh() {
+        guard !model.refreshing, model.phase != .signingIn else { return }
         model.refreshing = true
-        DispatchQueue.global(qos: .utility).async {
-            let result = Result { try ClaudeCode.fetch() }
-            DispatchQueue.main.async { self.finish(result) }
+        Task {
+            let result = await Task { try await ClaudeCode.fetch() }.result
+            model.refreshing = false
+            // Signing in refreshes again when it ends.
+            if model.phase != .signingIn { finish(result) }
         }
     }
 
     func finish(_ result: Result<Reading, Error>) {
-        busy = false
-        model.refreshing = false
-        guard model.phase != .signingIn else { return }
         switch result {
         case .success(let r):
+            let same = r.session == model.reading?.session && r.others == model.reading?.others
+            unchanged = same ? unchanged + 1 : 0
             model.reading = r
             model.error = nil
             model.phase = .ready
             alerts(r)
-        case .failure(UsageError.signedOut): model.phase = .signedOut
-        case .failure(UsageError.notInstalled): model.phase = .notInstalled
         case .failure(let e):
-            if case UsageError.failed(let m) = e { model.error = m } else { model.error = "Couldn't refresh" }
-            if model.reading == nil { model.phase = .loading }
+            unchanged = 0
+            switch e as? UsageError {
+            case .signedOut: model.phase = .signedOut
+            case .notInstalled: model.phase = .notInstalled
+            case .failed(let m): model.error = m
+            case nil: model.error = "Couldn't refresh"
+            }
         }
         draw()
+        let t = Timer(timeInterval: nextRefresh(unchanged: unchanged, resetsAt: model.reading?.session.resetsAt, now: Date()), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        t.tolerance = 5
+        timer?.invalidate()
+        timer = t
+        RunLoop.main.add(t, forMode: .common)
     }
 
     func signIn() {
@@ -123,29 +128,24 @@ final class App: NSObject, NSApplicationDelegate, NSPopoverDelegate, UNUserNotif
         model.phase = .signingIn
         claude.signIn { [weak self] ok in
             guard let self else { return }
-            self.model.phase = ok ? .loading : .signedOut
-            if !ok { self.model.error = "Sign-in didn't finish. Try again." }
-            self.draw()
-            if ok { self.refresh() }
+            model.phase = ok ? .loading : .signedOut
+            if !ok { model.error = "Sign-in didn't finish. Try again." }
+            refresh()
         }
     }
 
     func alerts(_ r: Reading) {
-        let d = UserDefaults.standard
+        let d = UserDefaults.standard, percent = r.session.percent ?? 0
         let old = d.data(forKey: "alerts").flatMap { try? JSONDecoder().decode(AlertState.self, from: $0) } ?? AlertState()
-        let (state, due) = nextAlerts(old, percent: r.session.percent ?? 0, resetsAt: r.session.resetsAt, now: r.at)
-        d.set(try? JSONEncoder().encode(state), forKey: "alerts")
+        let (state, due) = nextAlerts(old, percent: percent, resetsAt: r.session.resetsAt, now: r.at)
+        if state != old { d.set(try? JSONEncoder().encode(state), forKey: "alerts") }
         for a in due {
             switch a {
             case .reset: notify("Claude usage has reset", "Your 5-hour limit is fresh again.")
             case .threshold(let t):
-                let when = r.session.resetsAt.map { " It resets at \($0.formatted(date: .omitted, time: .shortened))." } ?? ""
-                notify("\(t)% of your Claude session used", "You're at \(Int((r.session.percent ?? 0).rounded()))% of the 5-hour limit.\(when)")
+                let when = r.session.clock(now: r.at).map { " It resets at \($0)." } ?? ""
+                notify("\(t)% of your Claude session used", "You're at \(pct(percent)) of the 5-hour limit.\(when)")
             }
-        }
-        resetTimer?.invalidate()
-        if let at = r.session.resetsAt, at > Date() {
-            resetTimer = Timer.scheduledTimer(withTimeInterval: at.timeIntervalSinceNow + 5, repeats: false) { [weak self] _ in self?.refresh() }
         }
     }
 
@@ -157,15 +157,15 @@ final class App: NSObject, NSApplicationDelegate, NSPopoverDelegate, UNUserNotif
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }
 
-    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
-                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .sound]) }
+    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                                            withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .sound]) }
 }
 
-if CommandLine.arguments.contains("--selftest") { selfTest() }
-if CommandLine.arguments.contains("--read") { print(Result { try ClaudeCode.fetch() }); exit(0) }
 let app = NSApplication.shared
-if let out = env["CU_RENDER"] { render(to: out) }
+#if TESTING
+runChecks()
+#endif
 app.setActivationPolicy(.accessory)
-let delegate = App()
+let delegate = MainActor.assumeIsolated { App() }
 app.delegate = delegate
 app.run()

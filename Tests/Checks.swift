@@ -1,6 +1,17 @@
 import AppKit
 import SwiftUI
 
+private let env = ProcessInfo.processInfo.environment
+
+func runChecks() {
+    if CommandLine.arguments.contains("--selftest") { selfTest() }
+    if CommandLine.arguments.contains("--read") {
+        Task.detached { print(await Task { try await ClaudeCode.fetch() }.result); exit(0) }
+        RunLoop.main.run()
+    }
+    if let out = env["CU_RENDER"] { render(to: out) }
+}
+
 private func sample(_ pct: Double, now: Date) -> [String: Any] {
     let f = ISO8601DateFormatter()
     let raw: [String: Any] = ["five_hour": ["utilization": pct, "resets_at": f.string(from: now.addingTimeInterval((Double(env["CU_LEFT"] ?? "4") ?? 4) * hour + 180)).replacingOccurrences(of: "Z", with: ".123456+00:00")],
@@ -13,11 +24,11 @@ private func sample(_ pct: Double, now: Date) -> [String: Any] {
     return try! JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: raw)) as! [String: Any]
 }
 
-func selfTest() -> Never {
+private func selfTest() -> Never {
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print(ok ? "ok  " : "FAIL", name); if !ok { bad += 1 } }
     let now = Date(timeIntervalSince1970: 1_800_000_000)
-    let r = UsageParser.parse(sample(3, now: now), now: now)
+    let r = UsageParser.parse(sample(3, now: now))
     check("session percent", r?.session.percent == 3)
     check("reset time with microseconds", r?.session.resetsAt == now.addingTimeInterval(4 * hour + 180))
     check("57 min elapsed", abs((r?.session.elapsed(now: now) ?? 0) - 57.0 / 300) < 0.001)
@@ -41,33 +52,68 @@ func selfTest() -> Never {
     check("old reset stays quiet", step(5, next.addingTimeInterval(20 * hour), next.addingTimeInterval(10 * hour)) == [])
     check("runs from Applications only", Setup.inApplications("/Applications/Claude Meter.app") && Setup.inApplications(NSHomeDirectory() + "/Applications/Claude Meter.app")
         && !Setup.inApplications("/Volumes/Claude Meter/Claude Meter.app") && !Setup.inApplications(NSHomeDirectory() + "/Downloads/Claude Meter.app"))
-    let saved = UserDefaults.standard.string(forKey: "theme")
-    var dressed: [Theme] = []
     for t in Theme.allCases {
-        let m = Model()
-        m.themeChanged = { dressed.append($0) }
-        m.theme = t
+        Model().theme = t
         check("theme \(t.name) is remembered", Model().theme == t)
     }
-    check("panel is told about each theme", dressed == Theme.allCases)
     UserDefaults.standard.set("gone", forKey: "theme")
     check("unknown theme falls back to Standard", Model().theme == .standard)
-    if let saved { UserDefaults.standard.set(saved, forKey: "theme") } else { UserDefaults.standard.removeObject(forKey: "theme") }
+
+    check("absurd percentage is capped", UsageParser.parse(["five_hour": ["utilization": 1e300]])?.session.percent == 999)
+    check("currency without cents", UsageParser.parse(["five_hour": ["utilization": 1.0], "extra_usage": ["is_enabled": true, "used_credits": 1240.0, "currency": "JPY", "decimal_places": 0]])?.others.last?.detail == "¥1,240 used")
+    check("unknown limit isn't called weekly", UsageParser.parse(["five_hour": ["utilization": 1.0], "limits": [["group": "team_daily", "percent": 5.0]]])?.others.isEmpty == true)
+
+    func answer(_ r: [String: Any]) -> String {
+        do { return "\(try ClaudeCode.reading(from: r).session.percent ?? -1)" } catch UsageError.failed(let m) { return m } catch { return "\(error)" }
+    }
+    check("signed out", answer(["response": ["subscription_type": NSNull(), "rate_limits": NSNull()]]) == "signedOut")
+    check("signed in but offline", answer(["response": ["subscription_type": "pro", "rate_limits": NSNull()]]).contains("isn't available"))
+    check("error from Claude Code", answer(["error": "boom"]).contains("boom"))
+
+    let gone = Process(), pipe = Pipe()
+    gone.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+    gone.standardInput = pipe
+    try! gone.run()
+    gone.waitUntilExit()
+    try? pipe.fileHandleForReading.close()
+    check("survives writing to a program that quit", (try? ClaudeCode.send("x", to: pipe)) == nil)
+
+    var tries = 0
+    check("helper setup stops once it works", Setup.retry(pause: 1) { tries += 1; return tries == 2 } && tries == 2)
+    tries = 0
+    check("helper setup gives up after five", !Setup.retry(pause: 1) { tries += 1; return false } && tries == 5)
+
+    check("refresh: moving 2 min, settled 5 min", nextRefresh(unchanged: 0, resetsAt: nil, now: now) == 120 && nextRefresh(unchanged: 3, resetsAt: end, now: now) == 300)
+    check("refresh: right after a reset", nextRefresh(unchanged: 9, resetsAt: now.addingTimeInterval(60), now: now) == 65)
+    check("refresh: past reset doesn't spin", nextRefresh(unchanged: 0, resetsAt: now.addingTimeInterval(-9), now: now) == 120)
+
+    MainActor.assumeIsolated {
+        let a = App()
+        a.finish(.failure(UsageError.failed("offline")))
+        check("startup error is kept for the panel", a.model.phase == .loading && a.model.error == "offline")
+        a.finish(.success(r!))
+        check("success clears the error", a.model.phase == .ready && a.model.error == nil && a.unchanged == 0)
+        a.finish(.success(r!))
+        check("same figures count as unchanged", a.unchanged == 1)
+        a.model.phase = .signingIn
+        a.perform(.cancel)
+        check("cancelling sign-in shows no error", a.model.phase == .signedOut && a.model.error == nil)
+    }
     exit(bad == 0 ? 0 : 1)
 }
 
 /// Draws the panel and menu bar donuts with sample figures, for checking the look.
-func render(to path: String) -> Never {
+private func render(to path: String) -> Never {
     let now = Date(), m = Model()
-    if env["CU_PHASE"] == "signin" { m.phase = .signedOut } else {
-        m.reading = UsageParser.parse(sample(Double(env["CU_PCT"] ?? "3") ?? 3, now: now), now: now)
+    if env["CU_PHASE"] == "signin" { m.phase = .signedOut } else if env["CU_PHASE"] == "offline" { m.error = "Usage isn't available right now" } else {
+        m.reading = UsageParser.parse(sample(Double(env["CU_PCT"] ?? "3") ?? 3, now: now))
         m.phase = .ready
     }
     let themes = env["CU_THEME"].map { $0.split(separator: ",").compactMap { Theme(rawValue: String($0)) } } ?? [.standard]
     let models = themes.map { t in
         let n = Model()
-        n.reading = m.reading; n.phase = m.phase
-        n.show(t)
+        n.reading = m.reading; n.phase = m.phase; n.error = m.error
+        n.theme = t
         return n
     }
     let dark = env["CU_DARK"] != nil

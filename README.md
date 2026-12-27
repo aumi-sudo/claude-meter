@@ -41,12 +41,11 @@ An Apple silicon Mac with macOS 14 or later, the Claude app (with its Code tab o
 | `./build.sh` | Builds into `./build` only |
 | `ICON=warning-c ./install.sh` | Installs with another icon from `./icons` |
 | `./dmg.sh "Claude Meter.dmg"` | Packs the built app into a DMG |
-| `./uninstall.sh` | Removes the app and its background helper |
-
-Self-check after a build: `"build/Claude Meter.app/Contents/MacOS/ClaudeMeter" --selftest`
+| `./test.sh` | Builds a separate test copy and runs the checks in `./Tests` |
+| `./uninstall.sh` | Removes the app, its background helper and its settings |
 
 ## How it works
 
-It asks the Claude Code program for the usage figures. Claude Code owns the login, which happens in your browser; this app never sees it. The request it uses (`get_usage`) isn't officially documented, so a Claude update could break it.
+It asks the Claude Code program for the usage figures. Claude Code owns the login, which happens in your browser; this app never sees it. The request it uses (`get_usage`) isn't officially documented, so a Claude update could break it. It refreshes every 2 minutes, or every 5 once the figures stop changing.
 
 A small helper (`Watcher`) starts at login and opens the widget when the Claude app opens.

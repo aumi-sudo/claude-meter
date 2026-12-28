@@ -86,6 +86,10 @@ struct SettingsMenu<L: View>: View {
             Picker("Theme", selection: $model.theme) { ForEach(Theme.allCases) { Text($0.name).tag($0) } }.pickerStyle(.menu)
             Divider()
             Button("Send a test notification", action: { model.act(.testAlert) })
+            Divider()
+            Toggle("Update automatically", isOn: $model.autoUpdate)
+            Button("Check for updates", action: { model.act(.checkForUpdate) })
+            Divider()
             Button("Quit until Claude next opens", action: { NSApp.terminate(nil) })
         } label: { label() }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("Settings")

@@ -4,7 +4,7 @@
 # TEST=1 builds a separate copy into ./build/test, with the checks from ./Tests included.
 set -e
 cd "${0:A:h}"
-OUT=build; ID=local.claude-meter; FLAGS=(-O -swift-version 5 -target arm64-apple-macosx14.0); TESTS=()
+VERSION=$(<VERSION); OUT=build; ID=local.claude-meter; FLAGS=(-O -swift-version 5 -target arm64-apple-macosx14.0); TESTS=()
 [[ -n "$TEST" ]] && { OUT=build/test; ID+=.test; FLAGS+=(-D TESTING); TESTS=(Tests/*.swift) }
 APP="$OUT/Claude Meter.app"; W="$APP/Contents/Library/Claude Meter Watcher.app"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -18,8 +18,8 @@ plist() { cat > "$1/Contents/Info.plist" <<P
 <key>CFBundleExecutable</key><string>$4</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.1</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>$5</key><true/>
 </dict></plist>

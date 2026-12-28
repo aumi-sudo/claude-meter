@@ -17,9 +17,9 @@ enum Setup {
         return false
     }
 
-    @discardableResult private static func launchctl(_ args: String...) -> Bool {
+    @discardableResult static func tool(_ path: String, _ args: String...) -> Bool {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
@@ -33,13 +33,15 @@ enum Setup {
         let agents = URL.libraryDirectory.appending(path: "LaunchAgents"), plist = agents.appending(path: "\(label).plist")
         let want: NSDictionary = [
             "Label": label, "RunAtLoad": true, "KeepAlive": ["SuccessfulExit": false], "LimitLoadToSessionType": "Aqua",
+            // Changes with every update, so the helper is restarted from the new version too.
+            "EnvironmentVariables": ["CLAUDE_METER_VERSION": Updater.version],
             "ProgramArguments": [Bundle.main.bundlePath + "/Contents/Library/Claude Meter Watcher.app/Contents/MacOS/Watcher"]]
-        let gui = "gui/\(getuid())"
-        if NSDictionary(contentsOf: plist) == want, launchctl("print", "\(gui)/\(label)") { return false }
-        launchctl("bootout", "\(gui)/\(label)")
+        let gui = "gui/\(getuid())", launchctl = "/bin/launchctl"
+        if NSDictionary(contentsOf: plist) == want, tool(launchctl, "print", "\(gui)/\(label)") { return false }
+        tool(launchctl, "bootout", "\(gui)/\(label)")
         try? FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
         guard (try? want.write(to: plist)) != nil else { return false }
-        return retry { launchctl("bootstrap", gui, plist.path) }
+        return retry { tool(launchctl, "bootstrap", gui, plist.path) }
     }
 
     private static func say(_ title: String, _ text: String) {

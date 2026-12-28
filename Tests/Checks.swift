@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 
 private let env = ProcessInfo.processInfo.environment
@@ -87,8 +88,25 @@ private func selfTest() -> Never {
     check("refresh: right after a reset", nextRefresh(unchanged: 9, resetsAt: now.addingTimeInterval(60), now: now) == 65)
     check("refresh: past reset doesn't spin", nextRefresh(unchanged: 0, resetsAt: now.addingTimeInterval(-9), now: now) == 120)
 
+    func found(_ tag: String, _ files: [String] = ["Claude-Meter.zip", "Claude-Meter.zip.sig"]) -> String? {
+        Release(["tag_name": tag, "assets": files.map { ["name": $0, "browser_download_url": "https://example.com/\($0)"] }], newerThan: "1.9")?.version
+    }
+    check("newer version is found", found("v1.10") == "1.10" && found("v2.0") == "2.0")
+    check("same or older version is ignored", found("v1.9") == nil && found("v1.8.5") == nil)
+    check("release without a signature is ignored", found("v2.0", ["Claude-Meter.zip"]) == nil)
+    let key = Curve25519.Signing.PrivateKey(), file = Data("app".utf8), pub = key.publicKey.rawRepresentation.base64EncodedString()
+    let sig = Data(try! key.signature(for: file).base64EncodedString().utf8)
+    check("signed file is accepted", Updater.isGenuine(file, signature: sig, key: pub))
+    check("changed file is refused", !Updater.isGenuine(file + [0], signature: sig, key: pub))
+    check("someone else's signature is refused", !Updater.isGenuine(file, signature: sig))
+
     MainActor.assumeIsolated {
         let a = App()
+        a.nextUpdateCheck = .distantFuture
+        a.model.update = Release(["tag_name": "v9.0", "assets": ["Claude-Meter.zip", "Claude-Meter.zip.sig"].map { ["name": $0, "browser_download_url": "file:///nowhere"] }], newerThan: "1.0")
+        a.answer("skip")
+        check("skip hides the update and is remembered", a.model.update == nil && UserDefaults.standard.string(forKey: "skippedVersion") == "9.0")
+        UserDefaults.standard.removeObject(forKey: "skippedVersion")
         a.finish(.failure(UsageError.failed("offline")))
         check("startup error is kept for the panel", a.model.phase == .loading && a.model.error == "offline")
         a.finish(.success(r!))
@@ -114,6 +132,7 @@ private func render(to path: String) -> Never {
         let n = Model()
         n.reading = m.reading; n.phase = m.phase; n.error = m.error
         n.theme = t
+        if env["CU_UPDATE"] != nil { n.update = Release(["tag_name": "v1.3", "assets": ["Claude-Meter.zip", "Claude-Meter.zip.sig"].map { ["name": $0, "browser_download_url": "file:///nowhere"] }], newerThan: "1.2") }
         return n
     }
     let dark = env["CU_DARK"] != nil

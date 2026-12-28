@@ -27,6 +27,7 @@ func donut(_ percent: Double, color: NSColor?) -> NSImage {
     var timer: Timer?
     var unchanged = 0
     var themeWatch: AnyCancellable?
+    var nextUpdateCheck = Date.distantPast
 
     func applicationDidFinishLaunching(_ n: Notification) {
         guard Setup.run() else { return NSApp.terminate(nil) }
@@ -44,11 +45,18 @@ func donut(_ percent: Double, color: NSColor?) -> NSImage {
         popover.contentViewController = host
 
         UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().setNotificationCategories([UNNotificationCategory(identifier: "update", actions: [
+            UNNotificationAction(identifier: "update", title: "Update Now"),
+            UNNotificationAction(identifier: "auto", title: "Always Update Automatically"),
+            UNNotificationAction(identifier: "skip", title: "Skip This Version")], intentIdentifiers: [])])
         #if !TESTING
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         #endif
         draw()
         refresh()
+        let d = UserDefaults.standard
+        if let old = d.string(forKey: "version"), old != Updater.version { notify("Claude Meter was updated", "You now have version \(Updater.version).") }
+        d.set(Updater.version, forKey: "version")
     }
 
     func applicationWillTerminate(_ n: Notification) { claude.cancelSignIn() }
@@ -58,6 +66,12 @@ func donut(_ percent: Double, color: NSColor?) -> NSImage {
         case .refresh: refresh()
         case .signIn: signIn()
         case .submit(let code): claude.submit(code: code)
+        case .update: installUpdate()
+        case .checkForUpdate: checkForUpdate(asked: true)
+        case .skipUpdate:
+            let d = UserDefaults.standard
+            d.set(model.update?.version ?? d.string(forKey: "announcedVersion"), forKey: "skippedVersion")
+            model.update = nil
         case .testAlert: notify("Test notification", "Usage alerts will look like this.")
         case .cancel:
             claude.cancelSignIn()
@@ -70,7 +84,10 @@ func donut(_ percent: Double, color: NSColor?) -> NSImage {
         guard let b = item.button else { return }
         if popover.isShown { return popover.performClose(nil) }
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        let window = popover.contentViewController?.view.window
+        window?.makeKey()
+        // With keyboard navigation on, macOS would highlight the first link. Tab still reaches it.
+        window?.makeFirstResponder(nil)
         if model.error != nil || (model.reading?.at.timeIntervalSinceNow ?? -.infinity) < -15 { refresh() }
     }
 
@@ -95,6 +112,44 @@ func donut(_ percent: Double, color: NSColor?) -> NSImage {
         }
     }
 
+    /// Runs when the widget opens and once a day after that. A version is announced once, and never if it was skipped.
+    func checkForUpdate(asked: Bool = false, install: Bool = false) {
+        guard asked || Date() > nextUpdateCheck, !model.updating else { return }
+        nextUpdateCheck = Date() + 24 * hour
+        Task {
+            do {
+                let found = try await Updater.latest(), d = UserDefaults.standard
+                if !asked, let found, found.version == d.string(forKey: "skippedVersion") { return }
+                (model.update, model.updateFailed) = (found, false)
+                guard let found else {
+                    if asked { notify("Claude Meter is up to date", "You have the newest version, \(Updater.version).") }
+                    return
+                }
+                if install || (model.autoUpdate && !popover.isShown) { return installUpdate() }
+                if asked || d.string(forKey: "announcedVersion") != found.version {
+                    d.set(found.version, forKey: "announcedVersion")
+                    notify("Claude Meter \(found.version) is available", "You have \(Updater.version).", category: "update")
+                }
+            } catch {
+                nextUpdateCheck = Date() + hour
+                if asked { notify("Couldn't check for updates", "Check your internet connection and try again.") }
+            }
+        }
+    }
+
+    func installUpdate() {
+        guard !model.updating else { return }
+        // A notification can outlive the copy of the widget that sent it.
+        guard let u = model.update else { return checkForUpdate(asked: true, install: true) }
+        (model.updating, model.updateFailed) = (true, false)
+        Task {
+            // Off the main thread, so the menu bar stays responsive.
+            let result = await Task.detached { try await Updater.install(u) }.result
+            model.updating = false
+            if case .success = result { Updater.restart() } else { model.updateFailed = true }
+        }
+    }
+
     func finish(_ result: Result<Reading, Error>) {
         switch result {
         case .success(let r):
@@ -104,6 +159,7 @@ func donut(_ percent: Double, color: NSColor?) -> NSImage {
             model.error = nil
             model.phase = .ready
             alerts(r)
+            checkForUpdate()
         case .failure(let e):
             unchanged = 0
             switch e as? UsageError {
@@ -149,12 +205,33 @@ func donut(_ percent: Double, color: NSColor?) -> NSImage {
         }
     }
 
-    func notify(_ title: String, _ body: String) {
+    func notify(_ title: String, _ body: String, category: String = "") {
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
+        c.categoryIdentifier = category
         c.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+    }
+
+    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        let update = r.notification.request.content.categoryIdentifier == "update", choice = r.actionIdentifier
+        DispatchQueue.main.async {
+            if update { self.answer(choice) }
+            done()
+        }
+    }
+
+    /// The buttons on the update notification.
+    func answer(_ choice: String) {
+        switch choice {
+        case "skip": perform(.skipUpdate)
+        case "update": installUpdate()
+        case "auto":
+            model.autoUpdate = true
+            installUpdate()
+        default: if !popover.isShown { toggle() }
+        }
     }
 
     nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,

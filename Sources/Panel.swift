@@ -2,9 +2,13 @@ import SwiftUI
 
 enum Phase: Equatable { case loading, signedOut, signingIn, notInstalled, ready }
 
-let usagePage = URL(string: "https://claude.ai/settings/usage")!
+/// Opens in the Claude app, or in the browser if the app doesn't take its own links.
+let usagePage: URL = {
+    let inApp = URL(string: "claude://claude.ai/settings/usage")!
+    return NSWorkspace.shared.urlForApplication(toOpen: inApp) == nil ? URL(string: "https://claude.ai/settings/usage")! : inApp
+}()
 
-enum Action { case refresh, signIn, cancel, submit(String), testAlert }
+enum Action { case refresh, signIn, cancel, submit(String), testAlert, update, skipUpdate, checkForUpdate }
 
 final class Model: ObservableObject {
     @Published var phase: Phase = .loading
@@ -14,6 +18,12 @@ final class Model: ObservableObject {
     @Published var code = ""
     @Published var theme = Theme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .standard {
         didSet { UserDefaults.standard.set(theme.rawValue, forKey: "theme") }
+    }
+    @Published var update: Release?
+    @Published var updating = false
+    @Published var updateFailed = false
+    @Published var autoUpdate = UserDefaults.standard.bool(forKey: "autoUpdate") {
+        didSet { UserDefaults.standard.set(autoUpdate, forKey: "autoUpdate") }
     }
     var act: (Action) -> Void = { _ in }
 }
@@ -77,7 +87,8 @@ struct PanelView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { t in
-            Group {
+            VStack(alignment: .leading, spacing: 0) {
+                if let u = model.update { updateNote(u) }
                 if model.theme != .standard, model.phase == .ready, let r = model.reading {
                     RetroPanel(model: model, reading: r, now: t.date)
                 } else { standard(now: t.date) }
@@ -85,6 +96,18 @@ struct PanelView: View {
             .background(model.theme.background)
             .environment(\.colorScheme, model.theme == .standard ? systemScheme : .dark)
         }
+    }
+
+    func updateNote(_ u: Release) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(model.updating ? "Updating to \(u.version)…" : model.updateFailed ? "Couldn't update to \(u.version)" : "Version \(u.version) is available")
+            if !model.updating {
+                HStack {
+                    if model.updateFailed { Link("Download it", destination: Updater.page) } else { Button("Update Now") { model.act(.update) } }
+                    Button("Skip") { model.act(.skipUpdate) }
+                }.controlSize(.small)
+            }
+        }.font(.system(size: 11)).padding([.top, .horizontal], 14).frame(width: 210, alignment: .leading)
     }
 
     func standard(now: Date) -> some View {

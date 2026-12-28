@@ -8,6 +8,7 @@ A small, unofficial macOS menu bar widget that shows how much of Claude's 5-hour
 - Notifications at those levels and when the 5-hour limit resets
 - Five themes: Standard, Phosphor, Text Dashboard, Classic Mac, Handheld LCD
 - Opens and quits with the Claude app
+- Tells you about new versions, or installs them by itself if you turn that on
 
 ## Screenshots
 
@@ -29,6 +30,12 @@ Shown with sample numbers. The donuts along the top of each picture are the menu
 
 Download the DMG from the [latest release](https://github.com/aumi-sudo/claude-meter/releases/latest), drag Claude Meter to Applications, then open it once. The app isn't signed with a paid Apple developer account, so macOS may block the first launch. If it does, go to System Settings → Privacy & Security and choose Open Anyway.
 
+## Updates
+
+From version 1.2, Claude Meter checks GitHub when it opens and once a day after that. A notification and a note in the panel let you update now or skip that version. To always update without being asked, turn on "Update automatically" in the gear menu. Versions before 1.2 can't update themselves, so install 1.2 by hand once.
+
+Updates must be signed with the developer's key, or the app refuses them.
+
 ## Requirements
 
 An Apple silicon Mac with macOS 14 or later, the Claude app (with its Code tab opened at least once), and Apple's command-line tools to build.
@@ -42,6 +49,7 @@ An Apple silicon Mac with macOS 14 or later, the Claude app (with its Code tab o
 | `ICON=warning-c ./install.sh` | Installs with another icon from `./icons` |
 | `./dmg.sh "Claude Meter.dmg"` | Packs the built app into a DMG |
 | `./test.sh` | Builds a separate test copy and runs the checks in `./Tests` |
+| `./release.sh 1.3 notes.md` | Tests, signs and publishes an update (needs the signing key) |
 | `./uninstall.sh` | Removes the app, its background helper and its settings |
 
 ## How it works
